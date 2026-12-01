@@ -1884,6 +1884,16 @@ def _media_html(media: list, compact: bool = False,
     return "".join(out)
 
 
+_AREA_CORTO = {"facebook": "FB", "instagram": "IG", "tiktok": "TK",
+               "prensa_digital": "PD", "prensa": "PR"}
+
+
+def _area_corto(aid: str, nombre: str) -> str:
+    """Nombre corto del medio para encabezados angostos
+    (Instagram → IG); si no hay abreviatura, el nombre tal cual."""
+    return _AREA_CORTO.get(aid, nombre)
+
+
 def _area_icono(aid: str, size: int = 11) -> str:
     """Icono SVG por medio — sustituye el texto del área en tarjetas
     y encabezados para no repetir 'INSTAGRAM'/'FACEBOOK' en cada post."""
@@ -2621,8 +2631,10 @@ def vista_redaccion(email: str) -> str:
             f"</span></span>")
         cols.append(
             f"<div class='{cls}' data-area='{html.escape(a.get('id',''), quote=True)}'>"
-            f"<h2><span class='red-nom'>"
-            f"{html.escape(a.get('nombre',''))}</span>"
+            f"<h2><span class='red-nom' "
+            f"title='{html.escape(a.get('nombre',''), quote=True)}'>"
+            f"{html.escape(_area_corto(a.get('id',''), a.get('nombre','')))}"
+            f"</span>"
             f" <span class='meta red-n' style='font-weight:400'>"
             f"{len(ps)}</span>"
             f"<span class='head-right'>{badge}{personas}"
@@ -3508,6 +3520,89 @@ location.href=regen.getAttribute('href');
 if(load)load.hidden=false;});
 })();
 </script>""")
+
+
+_ASO_CSS = """<style>
+.aso-wrap{display:flex;flex-direction:column;gap:.7rem;max-width:860px}
+.aso-grupo{background:rgba(15,20,52,.72);border:1px solid #2c3a72;
+  border-radius:12px;padding:.8rem .9rem;backdrop-filter:blur(10px)}
+.aso-tit{font-size:.95rem;font-weight:700;color:#eef1ff;
+  margin-bottom:.4rem}
+.aso-chips{display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.55rem}
+.aso-chip{display:inline-flex;align-items:center;gap:.3rem;
+  background:#1a237e;color:#fff;font-size:.7rem;font-weight:700;
+  padding:.22rem .6rem;border-radius:10px}
+.aso-list{display:flex;flex-direction:column;gap:.3rem}
+.aso-row{display:flex;align-items:baseline;gap:.5rem;padding:.4rem .55rem;
+  border-radius:8px;border:1px solid #26335f;
+  background:rgba(255,255,255,.04);text-decoration:none}
+.aso-row:hover{border-color:#5c6bc0}
+.aso-area{flex:none}
+.aso-qui{flex:none;font-size:.72rem;color:#9aa3c7;white-space:nowrap}
+.aso-snip{font-size:.8rem;color:#cfd6ff;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;min-width:0}
+html.tema-claro .aso-grupo{background:#fff;border-color:#e2e2e8}
+html.tema-claro .aso-tit{color:#1a237e}
+html.tema-claro .aso-row{background:#f6f7f9;border-color:#e2e2e8}
+html.tema-claro .aso-snip{color:#444}
+html.tema-claro .aso-qui{color:#999}
+@media (max-width:760px){
+  .aso-row{flex-wrap:wrap;row-gap:.1rem}
+  .aso-snip{flex-basis:100%}
+}
+</style>"""
+
+
+def vista_asociacion(email: str) -> str:
+    """Tab Asociación: la misma nota publicada en 2+ medios.
+    Agrupa por título normalizado — la nota es la protagonista,
+    no quién la redactó."""
+    cfg = json.loads(CONFIG.read_text())
+    posts = cargar_publicaciones()
+    areas = {a.get("id"): a for a in areas_redaccion(cfg)}
+    grupos = {}
+    for p in posts:
+        t = normalizar(p.get("titulo") or "")
+        if t:
+            grupos.setdefault(t, []).append(p)
+    grupos = [g for g in grupos.values()
+              if len({p.get("area") for p in g}) >= 2]
+    grupos.sort(key=lambda g: (
+        len({p.get("area") for p in g}),
+        max(p.get("ts", "") for p in g)), reverse=True)
+
+    cards = []
+    for g in grupos:
+        g = sorted(g, key=lambda p: p.get("ts", ""), reverse=True)
+        titulo = g[0].get("titulo") or "(sin título)"
+        medios = sorted({p.get("area") for p in g})
+        chips = " ".join(
+            f"<span class='aso-chip'>{_area_icono(a, 11)} "
+            f"{html.escape(_area_corto(a, (areas.get(a) or {}).get('nombre', a)))}"
+            f"</span>" for a in medios)
+        filas = "".join(
+            f"<a class='aso-row' href='/redaccion/nota?id={p.get('id')}'>"
+            f"<span class='aso-area'>{_area_icono(p.get('area'), 10)}</span>"
+            f"<span class='aso-qui'>{html.escape(_red_nombre(p.get('usuario','')))}"
+            f" · {fmt_fecha(p.get('ts',''))}</span>"
+            f"<span class='aso-snip'>{html.escape((p.get('texto') or '')[:110])}"
+            f"{'…' if len(p.get('texto') or '') > 110 else ''}</span></a>"
+            for p in g)
+        cards.append(
+            f"<div class='aso-grupo'>"
+            f"<div class='aso-tit'>{html.escape(titulo)}</div>"
+            f"<div class='aso-chips'>{chips}</div>"
+            f"<div class='aso-list'>{filas}</div></div>")
+    cuerpo = "".join(cards) or (
+        "<p class='meta'>Sin notas asociadas todavía — aparecen cuando "
+        "la misma nota se publica en 2 o más medios.</p>")
+    return (_RED_CSS + _ASO_CSS
+            + "<div class='red-tabs'><a href='/redaccion'>← tablero</a>"
+              "</div>"
+            + f"<h2 style='font-size:1rem;margin:.2rem 0 .6rem'>"
+              f"Asociación — {len(grupos)} nota"
+              f"{'s' if len(grupos) != 1 else ''} en 2+ medios</h2>"
+            + "<div class='aso-wrap'>" + cuerpo + "</div>")
 
 
 _PRIO_COLOR = {"alta": "#b03a2e", "media": "#b8860b", "baja": "#2e7d32"}
@@ -4573,6 +4668,7 @@ def render_pagina(contenido: str, q: str = "", base: str = "",
         if area_de_usuario(usuario, cfg):
             tabs_reg += '<a href="/area">Mi área</a>'
         tabs_reg += '<a href="/redaccion/reporte">Reporte</a>'
+        tabs_reg += '<a href="/asociacion">Asociación</a>'
         tabs_reg += '<a href="/chat">Chat</a>'
         if es_supervisor(usuario, cfg):
             tabs_reg += '<a href="/bitacora">Bitácora</a>'
@@ -4772,6 +4868,18 @@ def servir_web(puerto: int):
                     og_desc="Feed interno por área de comunicación "
                             "social."))
                 _marcar_visto(email, "visto_redaccion")
+            elif ruta.path == "/asociacion":
+                cfg_a = json.loads(CONFIG.read_text())
+                if not email or not ("@demo.local" in email
+                                     or es_supervisor(email, cfg_a)
+                                     or area_de_usuario(email, cfg_a)):
+                    self.send_response(303)
+                    self.send_header("Location", "/area")
+                    self.end_headers()
+                    return
+                self._html(render_pagina(
+                    vista_asociacion(email), base=base, usuario=email,
+                    wide=True, og_title="Asociación — @noticias"))
             elif ruta.path == "/redaccion/nota":
                 if not email:
                     self.send_response(303)
