@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import html
 import json
+import queue
 import re
 import secrets
 import socket
@@ -1677,6 +1678,39 @@ def _guardar_publicacion(p: dict):
     RED_MEDIA.mkdir(exist_ok=True)
     with REDACCION.open("a", encoding="utf-8") as f:
         f.write(json.dumps(p, ensure_ascii=False) + "\n")
+    _pubsub_push(p)
+
+
+# pub/sub en memoria: cada pestaña abierta del deck suscribe una cola
+# (endpoint SSE /redaccion/eventos); al publicar, el post se reparte
+# a todas → la burbuja +N llega al instante, sin polling
+_PUBSUB = []
+_PUBSUB_LOCK = threading.Lock()
+
+
+def _pubsub_push(p: dict):
+    ev = {"id": p.get("id"), "area": p.get("area"),
+          "usuario": p.get("usuario"), "ts": p.get("ts")}
+    with _PUBSUB_LOCK:
+        subs = list(_PUBSUB)
+    for q in subs:
+        try:
+            q.put_nowait(ev)
+        except Exception:
+            pass
+
+
+def _pubsub_sub() -> "queue.Queue":
+    q = queue.Queue(maxsize=64)
+    with _PUBSUB_LOCK:
+        _PUBSUB.append(q)
+    return q
+
+
+def _pubsub_unsub(q):
+    with _PUBSUB_LOCK:
+        if q in _PUBSUB:
+            _PUBSUB.remove(q)
 
 
 def _reescribir_publicaciones(posts: list):
@@ -2007,10 +2041,10 @@ def _pub_card(p: dict, email: str, cfg: dict, ret: str = "/redaccion"
     # desde la barra de herramientas) — solo en /redaccion
     sel_box = (f"<input type='checkbox' class='red-sel' value='{pid}' "
                f"title='Seleccionar para compartir / asignar'>"
-               if ret == "/redaccion" and not es_demo else "")
+               if ret.startswith("/redaccion") and not es_demo else "")
     # la tarjeta se puede arrastrar a la columna ★ Favoritos —
     # personal por usuario real (invitados demo no tienen favoritos)
-    drag_attr = (" draggable='true'" if ret == "/redaccion"
+    drag_attr = (" draggable='true'" if ret.startswith("/redaccion")
                  and not es_demo else "")
 
     acciones = [
@@ -2232,6 +2266,21 @@ html.tema-claro .red-form input[type=file]::file-selector-button{
    .rtb.acc marca la acción principal (asignar) */
 .red-bar{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;
   margin:.1rem 0 .45rem}
+.red-vswitch{display:inline-flex;border:1px solid #4a5aa0;
+  border-radius:10px;overflow:hidden;flex:none}
+.red-vswitch a{font-size:.74rem;font-weight:600;padding:6px 11px;
+  text-decoration:none;color:#aeb8e8;background:rgba(255,255,255,.03)}
+.red-vswitch a.on{background:#3949ab;color:#fff}
+html.tema-claro .red-vswitch{border-color:#b8bedd}
+html.tema-claro .red-vswitch a{background:#fff;color:#444}
+html.tema-claro .red-vswitch a.on{background:#1a237e;color:#fff}
+/* burbuja de llegada en vivo: +N notas mientras lees — toca para
+   insertarlas arriba de la columna sin recargar */
+.red-live{display:inline-flex;align-items:center;justify-content:center;
+  background:#d32f2f;color:#fff;border-radius:10px;font-size:.66rem;
+  font-weight:700;padding:1px 7px;margin-left:5px;cursor:pointer;
+  flex:none;animation:red-live-in .25s ease}
+@keyframes red-live-in{from{transform:scale(.5);opacity:0}}
 .rtb{display:inline-flex;align-items:center;justify-content:center;
   gap:6px;height:30px;min-height:0;padding:0 12px;font-size:.78rem;
   font-weight:600;
@@ -2368,6 +2417,10 @@ html.tema-claro .red-form input[type=file]::file-selector-button{
      columna (una abierta a la vez) y se scrollea vertical */
   .red-xbar{display:none}
   .red-bar{display:none}
+  /* el deck de redacción (red-bar-v) sí muestra su barra en móvil,
+     pero SOLO el switch por medio / por colaborador */
+  .red-bar.red-bar-v{display:flex}
+  .red-bar-v>:not(.red-vswitch){display:none}
   /* inputs ≥16px: iOS NO hace zoom al enfocar (con .85rem sí) */
   .red-form input[type=text],.red-form textarea,.red-form select{
     font-size:1rem;padding:.65rem}
@@ -2587,10 +2640,13 @@ def _board_wrap(cols_html: str) -> str:
             + _RED_XBAR_JS)
 
 
-def vista_redaccion(email: str) -> str:
-    """Vista supervisor: una columna por área, cronológico descendente,
+def vista_redaccion(email: str, por: str = "area") -> str:
+    """Vista supervisor del deck: una columna por medio (por='area')
+    o una por colaborador (por='autor'), cronológico descendente,
     scroll horizontal en desktop. Cada tarjeta muestra cuántas
     publicaciones son nuevas desde la última visita del usuario."""
+    if por != "autor":
+        por = "area"
     cfg = json.loads(CONFIG.read_text())
     areas = areas_redaccion(cfg)
     if not areas:
@@ -2600,51 +2656,98 @@ def vista_redaccion(email: str) -> str:
     usuarios = cargar_usuarios()
     perfil_u = usuarios.get(email) or {}
     visto = perfil_u.get("visto_redaccion", "")
-    # orden de columnas personalizado por usuario (drag & drop)
-    orden = perfil_u.get("red_orden") or []
-    colapsadas = set(perfil_u.get("red_colapsadas") or [])
-    areas = sorted(
-        areas, key=lambda a: orden.index(a.get("id"))
-        if a.get("id") in orden else 999)
+    # orden/plegado de columnas por usuario — cada vista tiene los
+    # suyos (los ids son medios en una, correos en la otra)
+    k_ord = "red_orden_autores" if por == "autor" else "red_orden"
+    k_col = ("red_colapsadas_autores" if por == "autor"
+             else "red_colapsadas")
+    orden = perfil_u.get(k_ord) or []
+    colapsadas = set(perfil_u.get(k_col) or [])
     posts = cargar_publicaciones()
+    ret_v = "/redaccion?v=autor" if por == "autor" else "/redaccion"
+
+    def _nom(m: str) -> str:
+        return (usuarios.get(m) or {}).get("nombre") \
+            or m.split("@")[0]
+
+    if por == "autor":
+        # columnas = personas: miembros de todos los medios + quien
+        # haya publicado (supervisión sin área también aparece)
+        autores = []
+        for a in areas:
+            for m in (a.get("miembros") or []):
+                if m and m not in autores:
+                    autores.append(m)
+        for p in posts:
+            u = p.get("usuario") or ""
+            if u and u not in autores:
+                autores.append(u)
+        autores = sorted(autores, key=lambda m: _nom(m).lower())
+        autores = sorted(
+            autores,
+            key=lambda m: orden.index(m) if m in orden else 999)
+        ents = [{"id": m, "nombre": _nom(m)} for m in autores]
+    else:
+        areas = sorted(
+            areas, key=lambda a: orden.index(a.get("id"))
+            if a.get("id") in orden else 999)
+        ents = [{"id": a.get("id"), "nombre": a.get("nombre"),
+                 "miembros": a.get("miembros") or []} for a in areas]
+
     nuevas_total = 0
     cols = []
-    for a in areas:
-        ps = [p for p in posts if p.get("area") == a.get("id")][:80]
+    for e in ents:
+        if por == "autor":
+            ps = [p for p in posts if p.get("usuario") == e["id"]][:80]
+        else:
+            ps = [p for p in posts if p.get("area") == e["id"]][:80]
         nuevas = sum(1 for p in ps if p.get("ts", "") > visto)
         nuevas_total += nuevas
         badge = (f" <span class='meta red-nuevas' style='color:#b03a2e;"
                  f"font-weight:700'>● {nuevas} nueva"
                  f"{'s' if nuevas != 1 else ''}</span>" if nuevas else "")
-        cards = "".join(_pub_card(p, email, cfg, ret='/redaccion') for p in ps) \
+        cards = "".join(_pub_card(p, email, cfg, ret=ret_v) for p in ps) \
             or "<p class='meta'>sin publicaciones</p>"
-        cls = "red-col closed" if a.get("id") in colapsadas \
+        cls = "red-col closed" if e["id"] in colapsadas \
             else "red-col"
-        # equipo del área: ícono con conteo; al hover, los nombres
-        nombres = [(usuarios.get(m) or {}).get("nombre")
-                   or m.split("@")[0]
-                   for m in (a.get("miembros") or [])]
-        personas = (
-            f"<span class='red-personas' tabindex='0' "
-            f"onclick='event.stopPropagation()'>"
-            f"<svg viewBox='0 0 16 16' width='12' height='12'>"
-            f"<circle cx='8' cy='5' r='2.6' fill='currentColor'/>"
-            f"<path d='M3 14c.7-3 2.7-4.4 5-4.4s4.3 1.4 5 4.4z' "
-            f"fill='currentColor'/></svg>{len(nombres)}"
-            f"<span class='red-tip'>"
-            f"{'<br>'.join(html.escape(n) for n in nombres) or 'sin miembros'}"
-            f"</span></span>")
+        if por == "autor":
+            # íconos de los medios distintos donde ha publicado
+            medios = []
+            for p in ps:
+                aid = p.get("area")
+                if aid and aid not in medios:
+                    medios.append(aid)
+            nom = html.escape(e["nombre"])
+            der = (badge + "".join(
+                f"<span class='area-ico'>{_area_icono(m, 12)}</span>"
+                for m in medios[:5]))
+        else:
+            # equipo del medio: ícono con conteo; al hover, los nombres
+            nombres = [_nom(m) for m in e["miembros"]]
+            personas = (
+                f"<span class='red-personas' tabindex='0' "
+                f"onclick='event.stopPropagation()'>"
+                f"<svg viewBox='0 0 16 16' width='12' height='12'>"
+                f"<circle cx='8' cy='5' r='2.6' fill='currentColor'/>"
+                f"<path d='M3 14c.7-3 2.7-4.4 5-4.4s4.3 1.4 5 4.4z' "
+                f"fill='currentColor'/></svg>{len(nombres)}"
+                f"<span class='red-tip'>"
+                f"{'<br>'.join(html.escape(n) for n in nombres) or 'sin miembros'}"
+                f"</span></span>")
+            nom = html.escape(
+                _area_corto(e["id"], e["nombre"] or ""))
+            der = (badge + personas + "<span class='area-ico'>"
+                   f"{_area_icono(e['id'], 14)}</span>")
+        newest = html.escape(ps[0].get("ts", ""), quote=True) if ps else ""
         cols.append(
-            f"<div class='{cls}' data-area='{html.escape(a.get('id',''), quote=True)}'>"
+            f"<div class='{cls}' data-area='{html.escape(e['id'] or '', quote=True)}'"
+            f" data-newest='{newest}'>"
             f"<h2><span class='red-nom' "
-            f"title='{html.escape(a.get('nombre',''), quote=True)}'>"
-            f"{html.escape(_area_corto(a.get('id',''), a.get('nombre','')))}"
-            f"</span>"
+            f"title='{html.escape(e['nombre'] or '', quote=True)}'>"
+            f"{nom}</span>"
             f" <span class='meta red-n' style='font-weight:400'>"
             f"{len(ps)}</span>"
-            f"<span class='head-right'>{badge}{personas}"
-            f"<span class='area-ico'>"
-            f"{_area_icono(a.get('id'), 14)}</span></span></h2>"
+            f"<span class='head-right'>{der}</span></h2>"
             f"<div class='posts'>{cards}</div></div>")
     ultimo = posts[0].get("ts", "") if posts else ""
     sup = es_supervisor(email, cfg)
@@ -2656,7 +2759,7 @@ def vista_redaccion(email: str) -> str:
         fav_posts = [p for p in posts
                      if email in (p.get("favoritos") or [])][:80]
         fav_cards = "".join(
-            _pub_card(p, email, cfg, ret='/redaccion')
+            _pub_card(p, email, cfg, ret=ret_v)
             for p in fav_posts) or (
             "<p class='meta red-fav-empty'>arrastra notas aquí "
             "o usa la ☆ de cada tarjeta</p>")
@@ -2668,9 +2771,9 @@ def vista_redaccion(email: str) -> str:
             f"<div class='posts'>{fav_cards}</div></div>")
         if "favoritos" in orden:
             fpos = orden.index("favoritos")
-            ins = sum(1 for a in areas
-                      if a.get("id") in orden
-                      and orden.index(a["id"]) < fpos)
+            ins = sum(1 for e in ents
+                      if e.get("id") in orden
+                      and orden.index(e["id"]) < fpos)
         else:
             ins = 0
         cols.insert(min(ins, len(cols)), fav_col)
@@ -2702,7 +2805,7 @@ def vista_redaccion(email: str) -> str:
             "<div class='red-asig-menu'>"
             "<form method='post' action='/redaccion/asignar' "
             "id='red-asig-form'>"
-            "<input type='hidden' name='volver' value='/redaccion'>"
+            f"<input type='hidden' name='volver' value='{ret_v}'>"
             "<div id='red-asig-ids'></div>"
             "<div class='red-asig-us'>" + checks + "</div>"
             "<button type='button' class='rb' id='red-asig-todos' "
@@ -2720,8 +2823,16 @@ def vista_redaccion(email: str) -> str:
             "</details>"
             "<a class='rtb' href='/bitacora' "
             "title='Eventos / seguimientos'>≡ eventos</a>")
+    # switch de vistas del deck: por medio / por colaborador —
+    # va dentro de .red-bar; en móvil es lo único que se ve de ella
+    vswitch = ("<span class='red-vswitch'>"
+               f"<a href='/redaccion' class='"
+               f"{'on' if por == 'area' else ''}'>por medio</a>"
+               f"<a href='/redaccion?v=autor' class='"
+               f"{'on' if por == 'autor' else ''}'>por colaborador</a>"
+               "</span>")
     return (_RED_CSS +
-            "<div class='red-bar'>"
+            "<div class='red-bar red-bar-v'>" + vswitch +
             "<button class='rtb' id='red-tgl'>⇕ plegar todo</button>"
             "<button class='rtb' id='red-inicio' "
             "title='Volver al inicio — columnas a la izquierda y "
@@ -2730,6 +2841,7 @@ def vista_redaccion(email: str) -> str:
             + _board_wrap("".join(cols))
             + "<script>"
             "var _drag=null;"
+            f"var VPOST='{'&v=autor' if por == 'autor' else ''}';"
             "if(matchMedia('(pointer:fine)').matches){"
             "document.querySelectorAll('.red-col').forEach("
             "function(c){c.setAttribute('draggable','true');"
@@ -2751,13 +2863,13 @@ def vista_redaccion(email: str) -> str:
             ".map(function(c){return c.dataset.area});"
             "fetch('/redaccion/orden',{method:'POST',"
             "headers:{'Content-Type':'application/x-www-form-urlencoded'},"
-            "body:'orden='+ids.join(',')});}"
+            "body:'orden='+ids.join(',')+VPOST});}"
             "function _guardarColapsadas(){"
             "var ids=[...document.querySelectorAll('.red-col.closed')]"
             ".map(function(c){return c.dataset.area});"
             "fetch('/redaccion/colapsar',{method:'POST',"
             "headers:{'Content-Type':'application/x-www-form-urlencoded'},"
-            "body:'cols='+ids.join(',')});}"
+            "body:'cols='+ids.join(',')+VPOST});}"
             "var _tgl=document.getElementById('red-tgl');"
             "function _syncTgl(){if(!_tgl)return;"
             "var abiertas=document.querySelectorAll("
@@ -2917,41 +3029,29 @@ def vista_redaccion(email: str) -> str:
             "var c=posts.querySelector('#p-'+pid);"
             "if(on){if(c)c.remove();_favSync();}"
             "else{_favAdd(pid);}});"
-            "</script>" + _RED_POLL_JS.replace("CTX", "tablero")
+            "</script>" + _RED_DECK_POLL.replace("POR", por)
             .replace("VER", version_redaccion()))
 
 
 def _form_publicar(email: str, cfg: dict) -> str:
-    """Formulario multipart para publicar. Multi-rol: si el usuario
-    pertenece a varias áreas elige en cuál publicar; supervisión sin
-    área elige de todo el catálogo."""
+    """Formulario multipart para publicar. Cualquier colaborador puede
+    publicar en cualquier medio — el selector muestra todo el
+    catálogo y pre-selecciona su área si tiene una."""
     areas_u = areas_de_usuario(email, cfg)
-    sup = es_supervisor(email, cfg)
-    sel_area = ""
-    if len(areas_u) > 1:
-        ops = "".join(
-            f"<option value='{html.escape(a.get('id',''), quote=True)}'>"
-            f"{html.escape(a.get('nombre',''))}</option>" for a in areas_u)
-        sel_area = ("<label class='meta'>Publicar en</label>"
-                    f"<select name='area'>{ops}</select>")
-    elif not areas_u and sup:
-        ops = "".join(
-            f"<option value='{html.escape(a.get('id',''), quote=True)}'>"
-            f"{html.escape(a.get('nombre',''))}</option>"
-            for a in areas_redaccion(cfg))
-        sel_area = ("<label class='meta'>Área</label>"
-                    f"<select name='area'>{ops}</select>")
-    elif not areas_u:
-        return ("<div class='red-form'><p class='meta'>No tienes un "
-                "área asignada — pide al admin que te agregue a "
-                "<code>redaccion.areas[].miembros</code> o pon "
-                "<code>area</code>/<code>areas</code> en tu perfil.</p>"
-                "</div>")
-    etiqueta = ("Publicar en " + html.escape(
-        areas_u[0].get("nombre", "")) if len(areas_u) == 1
-        else "Publicar")
+    propia = areas_u[0].get("id") if areas_u else ""
+    cat = areas_redaccion(cfg)
+    if not cat:
+        return ("<div class='red-form'><p class='meta'>Sin medios "
+                "configurados — agrega <code>redaccion.areas</code> en "
+                "config.json.</p></div>")
+    ops = "".join(
+        f"<option value='{html.escape(a.get('id',''), quote=True)}'"
+        f"{' selected' if a.get('id') == propia else ''}>"
+        f"{html.escape(a.get('nombre',''))}</option>" for a in cat)
+    sel_area = ("<label class='meta'>Publicar en</label>"
+                f"<select name='area'>{ops}</select>")
     return ("<div class='red-form'><h2 style='font-size:.95rem;margin:"
-            f".1rem 0 .5rem'>{etiqueta}</h2>"
+            ".1rem 0 .5rem'>Nueva publicación</h2>"
             "<form method='post' action='/publicar' "
             "enctype='multipart/form-data'>"
             + sel_area +
@@ -3103,16 +3203,16 @@ def publicar_redaccion(partes: dict, email: str) -> str:
     if not texto:
         return back + "?msg=" + quote("La publicación necesita texto")
     sel = campo("area")
-    areas_u = areas_de_usuario(email, cfg)
-    # multi-rol: el área elegida debe ser una de las suyas
-    area = next((a for a in areas_u if a.get("id") == sel), None)
-    if not area and areas_u and not sel:
-        area = areas_u[0]
+    # cualquier colaborador publica en cualquier medio — la autoría
+    # queda en 'usuario'/'nombre'/'ts' de la publicación
+    area = next((a for a in areas_redaccion(cfg)
+                 if a.get("id") == sel), None)
+    if not area and not sel:
+        areas_u = areas_de_usuario(email, cfg)
+        if areas_u:
+            area = areas_u[0]
     if not area:
-        area = next((a for a in areas_redaccion(cfg)
-                     if a.get("id") == sel), None)
-        if not area or not es_supervisor(email, cfg):
-            return back + "?msg=" + quote("No tienes área asignada")
+        return back + "?msg=" + quote("Elige un medio válido")
     pid = _post_id()
     media = []
     for i, (fn, ct, data) in enumerate(partes.get("archivos") or []):
@@ -3158,13 +3258,15 @@ def aplicar_accion_redaccion(ruta: str, form: dict, email: str) -> str:
     if not (volver.startswith("/") and not volver.startswith("//")):
         volver = ""
     if ruta.endswith("/orden"):
-        # drag & drop del tablero: orden de columnas por usuario
+        # drag & drop del tablero: orden de columnas por usuario —
+        # la vista por medio y la por colaborador guardan las suyas
         ids = [x.strip() for x in
                (form.get("orden") or [""])[0].split(",")
                if x.strip()]
+        suf = "_autores" if form.get("v", [""])[0] == "autor" else ""
         usuarios = cargar_usuarios()
         if email in usuarios:
-            usuarios[email]["red_orden"] = ids
+            usuarios[email]["red_orden" + suf] = ids
             guardar_usuarios(usuarios)
         return "/redaccion"
     if ruta.endswith("/colapsar"):
@@ -3172,9 +3274,10 @@ def aplicar_accion_redaccion(ruta: str, form: dict, email: str) -> str:
         ids = [x.strip() for x in
                (form.get("cols") or [""])[0].split(",")
                if x.strip()]
+        suf = "_autores" if form.get("v", [""])[0] == "autor" else ""
         usuarios = cargar_usuarios()
         if email in usuarios:
-            usuarios[email]["red_colapsadas"] = ids
+            usuarios[email]["red_colapsadas" + suf] = ids
             guardar_usuarios(usuarios)
         return "/redaccion"
     if ruta.endswith("/bitacora/nuevo"):
@@ -3641,13 +3744,13 @@ def _form_nota_evento(s: dict, email: str, cfg: dict) -> str:
     if "@demo.local" in (email or ""):
         return ""
     areas_u = areas_de_usuario(email, cfg)
-    if not areas_u and not es_supervisor(email, cfg):
-        return ""
-    cat = areas_u if areas_u else areas_redaccion(cfg)
-    if not cat:
+    propia = areas_u[0].get("id") if areas_u else ""
+    cat = areas_redaccion(cfg)
+    if not cat or (not areas_u and not es_supervisor(email, cfg)):
         return ""
     sel = "".join(
-        f"<option value='{html.escape(a.get('id',''), quote=True)}'>"
+        f"<option value='{html.escape(a.get('id',''), quote=True)}'"
+        f"{' selected' if a.get('id') == propia else ''}>"
         f"{html.escape(a.get('nombre',''))}</option>" for a in cat)
     return ("<details class='rb-det' style='margin:.35rem 0 .2rem'>"
             "<summary class='rb' style='font-size:.68rem'>"
@@ -3899,6 +4002,83 @@ setInterval(function(){
       b.onclick=function(e){e.preventDefault();location.reload()};
       document.body.appendChild(b);}}).catch(function(){});
 },45000);
+</script>"""
+
+
+_RED_DECK_POLL = """
+<script>
+/* burbujas +N en vivo: la publicación de un colaborador empuja un
+   evento SSE al instante a todas las pestañas del deck — sin
+   polling. El poll de 45s queda solo como red de seguridad (si el
+   SSE se cae) y para cambios que no son notas (asignaciones/
+   eventos → pill "hubo cambios — actualizar") */
+var _ver='VER';var _por='POR';
+function _bumpLive(id,n,inc){
+  var c=[].filter.call(document.querySelectorAll('.red-col'),
+    function(x){return x.dataset.area===id})[0];
+  if(!c)return;
+  var h=c.querySelector('h2');if(!h)return;
+  var b=c.querySelector('.red-live');
+  if(!b){b=document.createElement('span');b.className='red-live';
+    b.title='notas nuevas — toca para mostrarlas';
+    h.appendChild(b);}
+  if(inc){var cur=parseInt(b.textContent.slice(1))||0;n=cur+n;}
+  b.textContent='+'+n;}
+if(window.EventSource){
+  var _es=new EventSource('/redaccion/eventos');
+  _es.onmessage=function(e){
+    var ev;try{ev=JSON.parse(e.data)}catch(_){return}
+    var id=_por==='autor'?(ev.usuario||''):(ev.area||'');
+    if(id)_bumpLive(id,1,true);};}
+setInterval(function(){
+  var top=[].map.call(document.querySelectorAll('.red-col[data-newest]'),
+    function(c){return c.dataset.area+'~'+(c.dataset.newest||'')})
+    .join(',');
+  fetch('/redaccion/contador?ctx=tablero&por='+_por+
+    '&top='+encodeURIComponent(top)).then(function(r){
+    return r.json()}).then(function(d){
+    var pend=0;
+    if(d.cols){for(var id in d.cols){var n=d.cols[id];
+      if(!n)continue;pend+=n;_bumpLive(id,n);}}
+    if(pend===0&&(d.n>0||d.v!==_ver)&&
+      !document.getElementById('red-nuevas')){
+      var pb=document.createElement('a');pb.id='red-nuevas';pb.href='#';
+      pb.className='red-pill';
+      pb.textContent=d.n>0?d.n+' nueva'+(d.n>1?'s':'')+' — actualizar'
+        :'hubo cambios — actualizar';
+      pb.onclick=function(e){e.preventDefault();location.reload()};
+      document.body.appendChild(pb);}}).catch(function(){});
+},45000);
+/* tap en la burbuja: trae las notas nuevas de ESA columna y las
+   inserta arriba — fase de captura para que el clic no pliegue la
+   columna al llegar al handler del h2 */
+document.addEventListener('click',function(e){
+  var b=e.target.closest&&e.target.closest('.red-live');
+  if(!b)return;
+  e.stopPropagation();e.preventDefault();
+  if(b.dataset.busy)return;b.dataset.busy='1';
+  var c=b.closest('.red-col');if(!c)return;
+  fetch('/redaccion/nuevas?por='+_por+'&id='+
+    encodeURIComponent(c.dataset.area)+'&desde='+
+    encodeURIComponent(c.dataset.newest||''))
+  .then(function(r){return r.json()}).then(function(d){
+    var posts=c.querySelector('.posts');if(!posts)return;
+    if(d.html){
+      posts.insertAdjacentHTML('afterbegin',d.html);
+      c.dataset.newest=d.ts||c.dataset.newest;
+      var emp=posts.querySelector(':scope>p.meta');
+      if(emp)emp.remove();
+      var t=c.querySelector('.red-n');
+      if(t)t.textContent=posts.querySelectorAll(
+        ':scope>.red-post').length;
+      if(d.v)_ver=d.v;}
+    b.remove();
+    if(matchMedia('(max-width:760px)').matches){
+      c.classList.remove('closed');c.classList.add('open')}
+    else{c.classList.remove('closed')}
+    posts.scrollTop=0;
+  }).catch(function(){delete b.dataset.busy});
+},true);
 </script>"""
 
 
@@ -4867,7 +5047,10 @@ def servir_web(puerto: int):
                     self.end_headers()
                     return
                 self._html(render_pagina(
-                    vista_redaccion(email), base=base, usuario=email,
+                    vista_redaccion(
+                        email,
+                        por=params.get("v", ["area"])[0]),
+                    base=base, usuario=email,
                     wide=True,
                     og_title="Redacción — @noticias",
                     og_desc="Feed interno por área de comunicación "
@@ -4895,8 +5078,41 @@ def servir_web(puerto: int):
                     vista_publicacion(email, params.get("id", [""])[0]),
                     base=base, usuario=email, wide=True,
                     og_title="Nota — @noticias"))
+            elif ruta.path == "/redaccion/eventos":
+                # SSE: la pestaña del deck queda suscrita; al publicar
+                # una nota el evento llega al instante → burbuja +N.
+                # Heartbeat ":p" cada 20s para que proxies no cierren
+                if not email:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                q = _pubsub_sub()
+                try:
+                    self.wfile.write(b": ok\n\n")
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            ev = q.get(timeout=20)
+                            data = ("data: " + json.dumps(ev)
+                                    + "\n\n").encode()
+                        except queue.Empty:
+                            data = b": p\n\n"
+                        self.wfile.write(data)
+                        self.wfile.flush()
+                except Exception:
+                    pass
+                finally:
+                    _pubsub_unsub(q)
+                return
             elif ruta.path == "/redaccion/contador":
                 # polling del deck: {"n": nuevas desde la última vista}
+                # + "cols" por columna cuando el deck manda su base
+                # (top = "id~ts,id~ts" — cuánto llegó desde ese ts)
                 email_c = email
                 if not email_c:
                     self.send_response(403)
@@ -4904,13 +5120,56 @@ def servir_web(puerto: int):
                     return
                 n = contador_redaccion(
                     email_c, params.get("ctx", ["tablero"])[0])
+                resp = {"n": n, "v": version_redaccion()}
+                por_c = params.get("por", [""])[0]
+                top_c = params.get("top", [""])[0]
+                if por_c in ("area", "autor") and top_c:
+                    posts_c = cargar_publicaciones()
+                    cols_c = {}
+                    for par in top_c.split(","):
+                        if "~" not in par:
+                            continue
+                        cid, base_ts = par.split("~", 1)
+                        cols_c[cid] = sum(
+                            1 for p in posts_c
+                            if (p.get("usuario") if por_c == "autor"
+                                else p.get("area")) == cid
+                            and p.get("ts", "") > base_ts)
+                    resp["cols"] = cols_c
                 self.send_response(200)
                 self.send_header("Content-Type",
                                  "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-                self.wfile.write(json.dumps(
-                    {"n": n, "v": version_redaccion()}).encode())
+                self.wfile.write(json.dumps(resp).encode())
+            elif ruta.path == "/redaccion/nuevas":
+                # tarjetas nuevas de UNA columna (burbuja +N del deck):
+                # devuelve el HTML renderizado para insertar arriba
+                if not email:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                cfg_n = json.loads(CONFIG.read_text())
+                por_n = params.get("por", ["area"])[0]
+                cid = params.get("id", [""])[0]
+                desde = params.get("desde", [""])[0]
+                posts_n = [p for p in cargar_publicaciones()
+                           if (p.get("usuario") if por_n == "autor"
+                               else p.get("area")) == cid
+                           and p.get("ts", "") > desde][:20]
+                ret_n = ("/redaccion?v=autor" if por_n == "autor"
+                         else "/redaccion")
+                self.send_response(200)
+                self.send_header("Content-Type",
+                                 "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "html": "".join(_pub_card(p, email, cfg_n, ret=ret_n)
+                                    for p in posts_n),
+                    "n": len(posts_n),
+                    "ts": posts_n[0].get("ts", desde) if posts_n else desde,
+                    "v": version_redaccion()}).encode())
             elif ruta.path == "/asistente/nota":
                 email = self._usuario()
                 cfg_a = json.loads(CONFIG.read_text())
