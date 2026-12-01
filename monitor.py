@@ -2213,7 +2213,7 @@ html.tema-claro .red-form input[type=file]::file-selector-button{
 .red-post{max-width:720px;position:relative}
 /* botones de acción de redacción */
 .rb{display:inline-flex;align-items:center;justify-content:center;
-  gap:5px;font-size:.76rem;padding:0 12px;height:29px;
+  gap:5px;font-size:.76rem;padding:0 12px;height:29px;min-height:0;
   border-radius:15px;border:1px solid #3a4a80;
   background:rgba(255,255,255,.06);color:#cfd6ff;
   cursor:pointer;line-height:1;font-family:inherit;white-space:nowrap;
@@ -2233,7 +2233,8 @@ html.tema-claro .red-form input[type=file]::file-selector-button{
 .red-bar{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;
   margin:.1rem 0 .45rem}
 .rtb{display:inline-flex;align-items:center;justify-content:center;
-  gap:6px;height:30px;padding:0 12px;font-size:.78rem;font-weight:600;
+  gap:6px;height:30px;min-height:0;padding:0 12px;font-size:.78rem;
+  font-weight:600;
   letter-spacing:.01em;border-radius:10px;border:1px solid #4a5aa0;
   background:linear-gradient(180deg,rgba(120,140,255,.16),
   rgba(120,140,255,.05));color:#e6eaff;cursor:pointer;line-height:1;
@@ -2307,6 +2308,10 @@ html.tema-claro .red-form input[type=file]::file-selector-button{
   border-radius:8px}
 .red-post.drag-card{opacity:.45}
 .red-post[draggable=true]{cursor:grab}
+/* ★ de tarjeta: círculo del mismo alto que "ver noticia" — misma
+   familia .rb, solo cambia el ancho fijo */
+.red-star{width:29px;min-width:29px;padding:0;font-size:.95rem;
+  border-radius:50%}
 .red-star.on{color:#f6c344}
 .red-sub{margin-top:.35rem}
 .red-sub .rb{font-size:.7rem;height:24px;padding:0 10px}
