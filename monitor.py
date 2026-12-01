@@ -1827,7 +1827,7 @@ def _media_html(media: list, compact: bool = False,
             elif compact:
                 flush()
                 out.append(f"<video src='{src}' controls preload='none' "
-                           f"style='max-width:200px;max-height:140px;"
+                           f"style='max-width:100%;max-height:140px;"
                            f"border-radius:8px;margin:.3rem 0 0 0;"
                            f"background:#000'></video>")
             else:
@@ -1877,7 +1877,7 @@ def _media_html(media: list, compact: bool = False,
                 out.append(f"<a href='{src}' target='_blank' "
                            f"rel='noopener'><img src='{src}' "
                            f"loading='lazy' "
-                           f"style='max-width:220px;max-height:220px;"
+                           f"style='max-width:100%;max-height:220px;"
                            f"border-radius:8px;margin:.3rem .3rem 0 0;"
                            f"object-fit:cover'></a>")
     flush()
@@ -2117,7 +2117,7 @@ _RED_CSS = """
 /* desktop: deck horizontal — las áreas son columnas de alto fijo;
    la página NO scrollea vertical, cada columna scrollea sus posts
    por dentro (estilo TweetDeck). Las columnas se reordenan arrastrando */
-.red-board{display:flex;gap:14px;overflow-x:auto;align-items:stretch;
+.red-board{display:flex;gap:10px;overflow-x:auto;align-items:stretch;
   height:calc(100vh - 120px);height:calc(100dvh - 120px);
   padding-bottom:6px;scrollbar-width:thin;
   scrollbar-color:#2c3a72 transparent}
@@ -2136,7 +2136,7 @@ _RED_CSS = """
 .red-xbar .red-xthumb:active{background:linear-gradient(90deg,
   #5c6bc0,#9d7bff)}
 .red-col{background:rgba(15,20,52,.72);border:1px solid #2c3a72;
-  border-radius:12px;padding:10px;min-width:0;flex:0 0 340px;
+  border-radius:12px;padding:8px;min-width:0;flex:0 0 215px;
   display:flex;flex-direction:column;height:100%;
   backdrop-filter:blur(10px);box-shadow:0 6px 24px #0006}
 .red-col.drag{opacity:.4}
