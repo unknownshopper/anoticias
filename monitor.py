@@ -43,6 +43,8 @@ USUARIOS = BASE / "usuarios.json"    # reglas + fuentes ocultas + expira, por em
 ACTIVIDAD = BASE / "actividad.jsonl"  # {ts, email, ruta} por cada página vista
 SECRET = BASE / "secret.txt"    # llave HMAC para firmar cookies de sesión
 OG_PNG = BASE / "og.png"  # tarjeta de preview para compartir links (@ gigante)
+PROPUESTA_HTML = BASE / "propuesta_deck.html"  # propuesta comercial pública
+PROPUESTA_CARD = BASE / "propuesta_deck_card.png"  # su tarjeta og/twitter
 RL_AUTO_FILE = BASE / "rl_auto.json"  # IPs con login exitoso
 _RL_HITS: dict = {}
 _RL_SKIP_IPS: set = set()
@@ -5629,6 +5631,16 @@ def servir_web(puerto: int):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write((BASE / "sw.js").read_bytes())
+            elif ruta.path == "/propuesta" and PROPUESTA_HTML.exists():
+                self._html(PROPUESTA_HTML.read_bytes())
+            elif ruta.path == "/propuesta_deck_card.png" \
+                    and PROPUESTA_CARD.exists():
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Cache-Control",
+                                 "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(PROPUESTA_CARD.read_bytes())
             elif ruta.path == "/og.png" and OG_PNG.exists():
                 self.send_response(200)
                 mime_og = "image/jpeg" if OG_PNG.suffix in \
