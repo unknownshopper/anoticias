@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/png" href="/icon3.png">
+<link rel="apple-touch-icon" href="/icon3.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="@noticias — Mesa de trabajo de comunicación social">
 <meta property="og:description" content="Propuesta de plataforma de redacción colaborativa para Comunicación Social del TSJ Tabasco: deck por áreas, asignaciones, bitácora, chat y asistente IA.">
@@ -402,5 +404,36 @@
     Descargar PDF</button>
 </div>
 
+<script>
+/* favicon: la @ gira 360° cada 5 s (canvas; solo pantalla) */
+(function(){
+  var link = document.querySelector("link[rel='icon']");
+  if (!link || matchMedia("(prefers-reduced-motion: reduce)").matches)
+    return;
+  var img = new Image();
+  img.onload = function(){
+    var cv = document.createElement("canvas"), s = 64;
+    cv.width = cv.height = s;
+    var cx = cv.getContext("2d"), half = s / 2, r = s * .34;
+    function frame(deg){
+      cx.clearRect(0, 0, s, s);
+      cx.save(); cx.translate(half, half);
+      cx.rotate(deg * Math.PI / 180);
+      cx.drawImage(img, -r, -r, r * 2, r * 2); cx.restore();
+      link.href = cv.toDataURL("image/png");
+    }
+    setInterval(function(){
+      var t0 = performance.now();
+      requestAnimationFrame(function step(t){
+        var p = Math.min((t - t0) / 550, 1);
+        frame(360 * p);
+        if (p < 1) requestAnimationFrame(step);
+        else link.href = "/icon3.png";
+      });
+    }, 5000);
+  };
+  img.src = "/icon3.png";
+})();
+</script>
 </body>
 </html>
