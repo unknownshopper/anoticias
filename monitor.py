@@ -44,7 +44,7 @@ ACTIVIDAD = BASE / "actividad.jsonl"  # {ts, email, ruta} por cada página vista
 SECRET = BASE / "secret.txt"    # llave HMAC para firmar cookies de sesión
 OG_PNG = BASE / "og.png"  # tarjeta de preview para compartir links (@ gigante)
 PROPUESTA_HTML = BASE / "propuesta_deck.html"  # propuesta comercial pública
-PROPUESTA_CARD = BASE / "propuesta_deck_card.png"  # su tarjeta og/twitter
+PROPUESTA_CARD = BASE / "propuesta_deck_card.jpg"  # su tarjeta og/twitter
 RL_AUTO_FILE = BASE / "rl_auto.json"  # IPs con login exitoso
 _RL_HITS: dict = {}
 _RL_SKIP_IPS: set = set()
@@ -5286,7 +5286,8 @@ def servir_web(puerto: int):
                            .encode(), 429)
                 return
             if ruta.path not in ("/icon.png", "/icon3.png", "/og.png",
-                                 "/manifest.webmanifest", "/sw.js"):
+                                 "/manifest.webmanifest", "/sw.js",
+                                 "/" + PROPUESTA_CARD.name):
                 registrar_actividad(
                     email, ruta.path, params.get("u", [""])[0],
                     self.headers.get("Referer", ""), "")
@@ -5297,7 +5298,10 @@ def servir_web(puerto: int):
             if not email and not (
                     ruta.path in ("/icon.png", "/icon3.png", "/og.png",
                                   "/manifest.webmanifest", "/sw.js",
-                                  "/instructivo")
+                                  "/instructivo", "/propuesta",
+                                  "/propuesta_deck.html",
+                                  "/propuestadeck.html",
+                                  "/" + PROPUESTA_CARD.name)
                     or ruta.path.startswith("/brand/")):
                 # sin sesión: cualquier ruta muestra el login
                 self._html(vista_login(base))
@@ -5631,12 +5635,16 @@ def servir_web(puerto: int):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write((BASE / "sw.js").read_bytes())
-            elif ruta.path == "/propuesta" and PROPUESTA_HTML.exists():
+            elif ruta.path in ("/propuesta", "/propuesta_deck.html",
+                               "/propuestadeck.html") \
+                    and PROPUESTA_HTML.exists():
                 self._html(PROPUESTA_HTML.read_bytes())
-            elif ruta.path == "/propuesta_deck_card.png" \
+            elif ruta.path == "/" + PROPUESTA_CARD.name \
                     and PROPUESTA_CARD.exists():
+                mime_pc = "image/jpeg" if PROPUESTA_CARD.suffix in \
+                    (".jpg", ".jpeg") else "image/png"
                 self.send_response(200)
-                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Type", mime_pc)
                 self.send_header("Cache-Control",
                                  "public, max-age=86400")
                 self.end_headers()
