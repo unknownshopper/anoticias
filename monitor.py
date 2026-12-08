@@ -2421,6 +2421,14 @@ html.tema-claro .red-post.muestra::after{color:rgba(183,28,28,.13)}
 .red-feed>summary::after{content:'▾';font-size:.7rem;
   transition:transform .15s}
 .red-feed[open]>summary::after{transform:rotate(180deg)}
+/* Mi área en desktop: formulario en columna izquierda fija y el
+   contenido (publicaciones, feeds) fluye a la derecha; en pantallas
+   angostas vuelve a una sola columna */
+.area-cols{display:grid;grid-template-columns:minmax(300px,380px) 1fr;
+  gap:1rem;align-items:start}
+.area-cols>div:first-child{position:sticky;top:64px}
+@media (max-width:760px){.area-cols{display:block}
+  .area-cols>div:first-child{position:static}}
 /* selección del tablero + menú asignar en lote (supervisión) */
 .red-sel{float:right;margin:1px 0 0 .4rem;accent-color:#7c8cf8;
   cursor:pointer}
@@ -3265,17 +3273,24 @@ def vista_area(email: str, v: str = "area", msg: str = "",
                    f"({len(mios)})</h2>{cuerpo}")
         return "".join(out)
 
-    out.append(_form_publicar(email, cfg))
+    def _cols(contenido: str) -> str:
+        """Formulario a la izquierda + contenido a la derecha (desktop;
+        .area-cols cae a una columna en móvil)."""
+        return ("<div class='area-cols'><div>"
+                + _form_publicar(email, cfg)
+                + "</div><div>" + contenido + "</div></div>")
 
     if v == "mias":
         ps = [p for p in posts if p.get("usuario") == email][:100]
-        out.append(f"<h2 style='font-size:1rem'>Mis publicaciones "
-                   f"({len(ps)})</h2>"
-                   + ("".join(_pub_card(p, email, cfg, ret='/area') for p in ps)
-                      or "<p class='meta'>Aún no publicas nada.</p>"))
+        out.append(_cols(
+            f"<h2 style='font-size:1rem'>Mis publicaciones "
+            f"({len(ps)})</h2>"
+            + ("".join(_pub_card(p, email, cfg, ret='/area') for p in ps)
+               or "<p class='meta'>Aún no publicas nada.</p>")))
         return "".join(out)
 
     if v == "eventos":
+        out.append(_form_publicar(email, cfg))
         bloques = []
         for s in mis_eventos:
             pts = [p for p in posts if p.get("evento") == s.get("id")]
@@ -3301,35 +3316,36 @@ def vista_area(email: str, v: str = "area", msg: str = "",
 
     if v == "general":
         ps = posts[:150]
-        out.append(f"<h2 style='font-size:1rem'>Feed general "
-                   f"({len(ps)})</h2>"
-                   + ("".join(_pub_card(p, email, cfg, ret='/area') for p in ps)
-                      or "<p class='meta'>Sin publicaciones todavía.</p>"))
+        out.append(_cols(
+            f"<h2 style='font-size:1rem'>Feed general ({len(ps)})</h2>"
+            + ("".join(_pub_card(p, email, cfg, ret='/area') for p in ps)
+               or "<p class='meta'>Sin publicaciones todavía.</p>")))
         return "".join(out)
 
     # vista por defecto: el área del usuario
     if not area:
-        out.append("<p class='meta'>No perteneces a ninguna área "
-                   "configurada — usa las pestañas para ver el feed "
-                   "general.</p>")
         ps = posts[:80]
-        out.append("<h2 style='font-size:1rem'>Feed general</h2>"
-                   + ("".join(_pub_card(p, email, cfg, ret='/area') for p in ps)
-                      or "<p class='meta'>Sin publicaciones todavía.</p>"))
+        out.append(_cols(
+            "<p class='meta'>No perteneces a ninguna área "
+            "configurada — este es el feed completo.</p>"
+            "<h2 style='font-size:1rem'>Feed general</h2>"
+            + ("".join(_pub_card(p, email, cfg, ret='/area') for p in ps)
+               or "<p class='meta'>Sin publicaciones todavía.</p>")))
         return "".join(out)
     ps = [p for p in posts if p.get("area") == area.get("id")][:100]
     feed = posts[:150]
-    out.append(f"<h2 style='font-size:1rem'>{html.escape(area.get('nombre',''))}"
-               f" — publicaciones ({len(ps)})</h2>"
-               + ("".join(_pub_card(p, email, cfg, ret='/area') for p in ps)
-                  or "<p class='meta'>Tu área aún no tiene "
-                     "publicaciones.</p>")
-               + f"<details class='red-feed'><summary>"
-                 f"Feed general ({len(feed)})</summary>"
-               + ("".join(_pub_card(p, email, cfg, ret='/area')
-                          for p in feed)
-                  or "<p class='meta'>Sin publicaciones todavía.</p>")
-               + "</details>")
+    out.append(_cols(
+        f"<h2 style='font-size:1rem'>{html.escape(area.get('nombre',''))}"
+        f" — publicaciones ({len(ps)})</h2>"
+        + ("".join(_pub_card(p, email, cfg, ret='/area') for p in ps)
+           or "<p class='meta'>Tu área aún no tiene "
+              "publicaciones.</p>")
+        + f"<details class='red-feed'><summary>"
+          f"Feed general ({len(feed)})</summary>"
+        + ("".join(_pub_card(p, email, cfg, ret='/area')
+                   for p in feed)
+           or "<p class='meta'>Sin publicaciones todavía.</p>")
+        + "</details>"))
     return "".join(out)
 
 
