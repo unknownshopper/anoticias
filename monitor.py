@@ -3174,6 +3174,70 @@ def vista_redaccion(email: str, por: str = "area") -> str:
             .replace("VER", version_redaccion()))
 
 
+def corregir_texto(titulo: str, texto: str, cfg: dict) -> dict:
+    """Botón "✦ ortografía" del formulario de publicar: el LLM limpia
+    acentos, mayúsculas iniciales y puntuación SIN reescribir nada.
+    Devuelve {ok, titulo, texto}; si el modelo falla ok=False y el
+    front deja lo que el colaborador escribió."""
+    if not texto.strip():
+        return {"ok": False}
+    prompt = (
+        "Corrige ÚNICAMENTE la ortografía y tipografía de esta nota "
+        "periodística en español: acentos, mayúscula inicial de cada "
+        "oración, nombres propios, signos ¿? ¡!, puntuación y espacios "
+        "dobles. NO reescribas, NO resumas, NO cambies palabras, "
+        "nombres, cifras ni el tono — si ya está bien escrita, "
+        "devuélvela igual. Responde SOLO con JSON válido sin "
+        "markdown: {\"titulo\": \"...\", \"texto\": \"...\"}\n\n"
+        f"TITULAR: {titulo}\n\nTEXTO:\n{texto}")
+    resp = _llm(cfg, prompt, timeout=60)
+    if not resp:
+        return {"ok": False}
+    m = re.search(r"\{.*\}", resp, re.S)
+    try:
+        d = json.loads(m.group(0)) if m else {}
+    except Exception:
+        return {"ok": False}
+    nuevo = (d.get("texto") or "").strip()
+    if not nuevo:
+        return {"ok": False}
+    return {"ok": True,
+            "titulo": (d.get("titulo") or titulo).strip()[:200],
+            "texto": nuevo[:8000]}
+
+
+# el botón ✦ ortografía vive en el formulario de publicar; el script
+# viaja con él y se define idempotente (el form puede aparecer dos
+# veces en la misma página: barra del deck + vista de área)
+_PUB_IA_JS = """<script>
+if(!window._pubIA){
+window._pubIA = function(btn){
+  var f = btn.closest('form');
+  var tit = f.querySelector('[name=titulo]');
+  var txt = f.querySelector('[name=texto]');
+  if(!txt.value.trim()){btn.textContent='escribe la nota primero';
+    setTimeout(function(){btn.textContent='✦ ortografía'},2500);return}
+  btn.disabled=true; btn.textContent='revisando…';
+  fetch('/redaccion/corregir',{method:'POST',
+    headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({titulo:tit.value,texto:txt.value})})
+  .then(function(r){return r.json()})
+  .then(function(d){
+    if(d.ok){
+      if(d.texto) txt.value=d.texto;
+      if(d.titulo) tit.value=d.titulo;
+      btn.textContent='✓ corregido';
+    } else btn.textContent='⚠ sin cambios';
+  })
+  .catch(function(){btn.textContent='⚠ error'})
+  .finally(function(){
+    setTimeout(function(){btn.textContent='✦ ortografía';
+      btn.disabled=false},4000)});
+};
+}
+</script>"""
+
+
 def _form_publicar(email: str, cfg: dict, volver: str = "/area"
                    ) -> str:
     """Formulario multipart para publicar. Cualquier colaborador puede
@@ -3221,9 +3285,14 @@ def _form_publicar(email: str, cfg: dict, volver: str = "/area"
             "align-items:center'>"
             "<label style='font-size:.8rem'><input type='checkbox' "
             "name='urgente' value='1'> URGENTE</label>"
+            "<button type='button' class='rb' "
+            "onclick='_pubIA(this)' "
+            "title='La IA corrige acentos, mayúsculas y puntuación — "
+            "sin cambiar tu texto'>✦ ortografía</button>"
             "<button style='padding:.45rem 1.2rem;border-radius:10px;"
             "border:none;background:#1a237e;color:#fff;cursor:pointer'>"
-            "Publicar</button></div></form></div>")
+            "Publicar</button></div></form>"
+            + _PUB_IA_JS + "</div>")
 
 
 def vista_area(email: str, v: str = "area", msg: str = "",
@@ -5843,6 +5912,27 @@ def servir_web(puerto: int):
                 self.send_response(303)
                 self.send_header("Location", destino)
                 self.end_headers()
+                return
+            if ruta.path == "/redaccion/corregir":
+                # botón ✦ ortografía del formulario: JSON in/out,
+                # sin redirect — cualquier colaborador real lo puede
+                # usar (gasta LLM, por eso va tras el ratelimit)
+                email = self._usuario()
+                if not email or "@demo.local" in email:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                cfg_c = json.loads(CONFIG.read_text())
+                salida = corregir_texto(
+                    (form.get("titulo") or [""])[0][:200],
+                    (form.get("texto") or [""])[0][:8000], cfg_c)
+                self.send_response(200)
+                self.send_header("Content-Type",
+                                 "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(
+                    json.dumps(salida, ensure_ascii=False).encode())
                 return
             if ruta.path in ("/redaccion/favorito",
                              "/redaccion/asignar",
