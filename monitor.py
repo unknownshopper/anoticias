@@ -502,6 +502,12 @@ PAGINA = """<!DOCTYPE html>
 <!-- refresh automático desactivado (22/nov): la redacción usa
      polling inteligente; si se reactiva, restaurar el meta tag -->
 <meta name="theme-color" content="#1a237e">
+<script>
+/* tema por defecto: claro. Oscuro solo si el usuario lo eligió —
+   corre en el head para no ver el flash del tema espacial */
+if(localStorage.getItem('tema@noticias')!=='oscuro')
+  document.documentElement.classList.add('tema-claro');
+</script>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -971,11 +977,10 @@ function _navH() {{
 _navH(); addEventListener('resize', _navH);
 </script>
 <script>
-/* toggle de tema — oscuro espacial por defecto, 'claro' revierte;
-   persiste en localStorage del navegador */
+/* toggle de tema — claro por defecto (ver script en el head);
+   'oscuro' quita la clase; persiste en localStorage del navegador */
 (function(){{
   var k='tema@noticias';
-  if(localStorage.getItem(k)==='claro')document.documentElement.classList.add('tema-claro');
   var b=document.getElementById('tema-toggle');
   if(b)b.addEventListener('click',function(){{
     var c=document.documentElement.classList.toggle('tema-claro');
@@ -2167,7 +2172,9 @@ def _pub_card(p: dict, email: str, cfg: dict, ret: str = "/redaccion"
     # las notas propias se distinguen: borde y fondo acentuados,
     # para ubicar de un vistazo lo que uno mismo publicó
     mio = " mio" if p.get("usuario") == email else ""
-    return (f"<div class='red-post{mio}' id='p-{p.get('id')}'{drag_attr}"
+    mue = " muestra" if p.get("muestra") else ""
+    return (f"<div class='red-post{mio}{mue}' id='p-{p.get('id')}'"
+            f"{drag_attr}"
             f" style='"
             f"background:rgba(255,255,255,.05);border:1px solid #2c3a72;"
             f"border-radius:10px;padding:.55rem .65rem;"
@@ -2205,7 +2212,7 @@ _RED_CSS = """
 .red-xbar .red-xthumb:active{background:linear-gradient(90deg,
   #5c6bc0,#9d7bff)}
 .red-col{background:rgba(15,20,52,.72);border:1px solid #2c3a72;
-  border-radius:12px;padding:8px;min-width:0;flex:0 0 215px;
+  border-radius:12px;padding:8px;min-width:0;flex:1 0 215px;
   display:flex;flex-direction:column;height:100%;position:relative;
   backdrop-filter:blur(10px);box-shadow:0 6px 24px #0006}
 /* ↑ flotante por columna: aparece solo cuando scrolleaste y te
@@ -2342,6 +2349,15 @@ html.tema-claro .red-vswitch a.on{background:#1a237e;color:#fff}
   box-shadow:inset 3px 0 0 #5c6bc0}
 html.tema-claro .red-post.mio{background:#eef1fb !important;
   border-color:#b8c0ea !important;box-shadow:inset 3px 0 0 #3949ab}
+/* sello de contenido simulado: las notas marcadas muestra:true van
+   selladas en diagonal y se excluyen de reportes y del asistente IA */
+.red-post.muestra{overflow:hidden}
+.red-post.muestra::after{content:'MUESTRA';position:absolute;top:50%;
+  left:50%;transform:translate(-50%,-50%) rotate(-25deg);
+  font-size:2rem;font-weight:800;letter-spacing:.22em;
+  color:rgba(211,47,47,.15);pointer-events:none;white-space:nowrap;
+  z-index:1}
+html.tema-claro .red-post.muestra::after{color:rgba(183,28,28,.13)}
 .rtb{display:inline-flex;align-items:center;justify-content:center;
   gap:6px;height:30px;min-height:0;padding:0 12px;font-size:.78rem;
   font-weight:600;
@@ -2395,6 +2411,16 @@ html.tema-claro .red-post.mio{background:#eef1fb !important;
   color:#c6cdea;background:rgba(255,255,255,.04);
   border:1px solid #2c3a72;border-radius:10px;padding:.6rem .8rem}
 .red-mas .red-leido p{margin:0 0 .7em}
+/* feed general plegable en "Mi área": el conteo va en el summary
+   y se despliega sin salir de la vista */
+.red-feed{margin-top:.9rem}
+.red-feed>summary{list-style:none;cursor:pointer;font-size:1rem;
+  font-weight:600;display:flex;align-items:center;gap:.4rem;
+  padding:.35rem 0;user-select:none}
+.red-feed>summary::-webkit-details-marker{display:none}
+.red-feed>summary::after{content:'▾';font-size:.7rem;
+  transition:transform .15s}
+.red-feed[open]>summary::after{transform:rotate(180deg)}
 /* selección del tablero + menú asignar en lote (supervisión) */
 .red-sel{float:right;margin:1px 0 0 .4rem;accent-color:#7c8cf8;
   cursor:pointer}
@@ -3292,11 +3318,18 @@ def vista_area(email: str, v: str = "area", msg: str = "",
                       or "<p class='meta'>Sin publicaciones todavía.</p>"))
         return "".join(out)
     ps = [p for p in posts if p.get("area") == area.get("id")][:100]
+    feed = posts[:150]
     out.append(f"<h2 style='font-size:1rem'>{html.escape(area.get('nombre',''))}"
                f" — publicaciones ({len(ps)})</h2>"
                + ("".join(_pub_card(p, email, cfg, ret='/area') for p in ps)
                   or "<p class='meta'>Tu área aún no tiene "
-                     "publicaciones.</p>"))
+                     "publicaciones.</p>")
+               + f"<details class='red-feed'><summary>"
+                 f"Feed general ({len(feed)})</summary>"
+               + ("".join(_pub_card(p, email, cfg, ret='/area')
+                          for p in feed)
+                  or "<p class='meta'>Sin publicaciones todavía.</p>")
+               + "</details>")
     return "".join(out)
 
 
@@ -3461,7 +3494,7 @@ def _simular_loop():
                 "area": medio, "titulo": tit, "texto": txt,
                 "urgente": rnd.random() < .2,
                 "enlace": "", "location": "", "media": [],
-                "asignaciones": [], "demo": True})
+                "asignaciones": [], "demo": True, "muestra": True})
     _SIM_ON = False
 
 
@@ -3770,7 +3803,7 @@ def reporte_redaccion(cfg: dict, horas: int,
     corte = (datetime.now() - timedelta(hours=horas))\
         .isoformat(timespec="seconds")
     posts = [p for p in cargar_publicaciones()
-             if p.get("ts", "") >= corte][:150]
+             if p.get("ts", "") >= corte and not p.get("muestra")][:150]
     if not posts:
         return "(sin publicaciones en ese rango)"
     areas = {a.get("id"): a.get("nombre", a.get("id"))
@@ -4459,6 +4492,9 @@ def vista_publicacion(email: str, pid: str) -> str:
     # fila meta estilo nota periodística: autor · fecha · ubicación ·
     # enlace · compartir — todo lo que hace "completa" la pieza
     meta_bits = [f"✍ {autor}", f"🕐 {fmt_fecha(p.get('ts',''))}"]
+    if p.get("muestra"):
+        meta_bits.append(
+            "<b style='color:#b71c1c;letter-spacing:.15em'>MUESTRA</b>")
     if p.get("fuente"):
         meta_bits.append(f"📰 {html.escape(p['fuente'])}")
     if loc:
@@ -4602,7 +4638,7 @@ def _asistente_responder(pregunta: str, cfg: dict):
     """Devuelve (respuesta_texto, notas_contexto). Recuperación por
     palabra clave sobre titulo/resumen/texto/fuente — sin embeddings,
     suficiente para la demo."""
-    posts = cargar_publicaciones()
+    posts = [p for p in cargar_publicaciones() if not p.get("muestra")]
     agujas = [t for t in _agujas_buscar(pregunta)
               if t not in _STOP_ASIS and len(t) > 2]
     if not agujas:
@@ -4741,6 +4777,8 @@ def vista_nota_ia(email: str, pid: str) -> str:
         rel = []
         for q in posts:
             if q.get("id") == pid:
+                continue
+            if bool(q.get("muestra")) != bool(p.get("muestra")):
                 continue
             if p.get("familia") and q.get("familia") == p.get("familia"):
                 rel.append(q)
