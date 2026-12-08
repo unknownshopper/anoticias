@@ -3206,11 +3206,36 @@ def corregir_texto(titulo: str, texto: str, cfg: dict) -> dict:
             "texto": nuevo[:8000]}
 
 
-# el botón ✦ ortografía vive en el formulario de publicar; el script
-# viaja con él y se define idempotente (el form puede aparecer dos
-# veces en la misma página: barra del deck + vista de área)
+def _catalogo_fuentes(cfg: dict) -> dict:
+    """Catálogo medio→fuentes para el datalist del formulario: las
+    guardadas en config.redaccion.fuentes + las ya usadas en
+    publicaciones. Crece orgánico — cada fuente nueva que escribe un
+    colaborador se guarda al publicar y aparece para todos."""
+    base = (cfg.get("redaccion") or {}).get("fuentes") or {}
+    cat = {m: list(fs) for m, fs in base.items()}
+    for p in cargar_publicaciones():
+        f = (p.get("fuente") or "").strip()
+        if not f:
+            continue
+        lst = cat.setdefault(p.get("area") or "", [])
+        if f.lower() not in {x.lower() for x in lst}:
+            lst.append(f)
+    return cat
+
+
+# el botón ✦ ortografía y el datalist de fuentes viven en el
+# formulario de publicar; el script viaja con él y se define
+# idempotente (el form puede aparecer dos veces en la misma página)
 _PUB_IA_JS = """<script>
 if(!window._pubIA){
+window._fuentes_dl = function(sel){
+  var f = sel.closest('form');
+  var dl = f.querySelector('.fuentes-dl');
+  if(!dl) return;
+  var ops = (window._FUENTES||{})[sel.value]||[];
+  dl.innerHTML = ops.map(function(x){
+    return '<option value="'+x.replace(/"/g,'&quot;')+'">'}).join('');
+};
 window._pubIA = function(btn){
   var f = btn.closest('form');
   var tit = f.querySelector('[name=titulo]');
@@ -3256,13 +3281,21 @@ def _form_publicar(email: str, cfg: dict, volver: str = "/area"
         f"{' selected' if a.get('id') == propia else ''}>"
         f"{html.escape(a.get('nombre',''))}</option>" for a in cat)
     ops += "<option value='_nuevo'>＋ otro medio…</option>"
+    # el datalist de fuentes se repuebla al cambiar de medio — id
+    # único por formulario (la barra del deck y /area pueden
+    # renderizar el form dos veces en la misma página)
+    dlid = "fdl" + secrets.token_hex(2)
     sel_area = (
         "<label class='meta'>Publicar en</label>"
         f"<select name='area' onchange=\"var n=this.closest('form')"
         ".querySelector('.area-nueva');if(n)n.style.display="
-        f"this.value=='_nuevo'?'':'none'\">{ops}</select>"
+        f"this.value=='_nuevo'?'':'none';_fuentes_dl(this)\">{ops}</select>"
         "<input type='text' class='area-nueva' name='area_nueva' "
         "placeholder='nombre del medio nuevo' style='display:none'>")
+    fuentes_js = ("<script>window._FUENTES="
+                  + json.dumps(_catalogo_fuentes(cfg),
+                               ensure_ascii=False)
+                  + ";</script>")
     return ("<div class='red-form'><h2 style='font-size:.95rem;margin:"
             ".1rem 0 .5rem'>Nueva publicación</h2>"
             "<form method='post' action='/publicar' "
@@ -3270,6 +3303,14 @@ def _form_publicar(email: str, cfg: dict, volver: str = "/area"
             f"<input type='hidden' name='volver' "
             f"value='{html.escape(volver, quote=True)}'>"
             + sel_area +
+            f"<input type='text' name='fuente' list='{dlid}' "
+            "autocomplete='off' placeholder='fuente o canal (ej. "
+            "XEVA, CORAT, Tabasco HOY)'>"
+            f"<datalist id='{dlid}' class='fuentes-dl'>"
+            + "".join(
+                f"<option value='{html.escape(x, quote=True)}'>"
+                for x in _catalogo_fuentes(cfg).get(propia, []))
+            + "</datalist>"
             "<input type='text' name='titulo' placeholder='titular "
             "(opcional — si lo dejas vacío se toma del texto)'>"
             "<textarea name='texto' required placeholder='nota de la "
@@ -3292,7 +3333,7 @@ def _form_publicar(email: str, cfg: dict, volver: str = "/area"
             "<button style='padding:.45rem 1.2rem;border-radius:10px;"
             "border:none;background:#1a237e;color:#fff;cursor:pointer'>"
             "Publicar</button></div></form>"
-            + _PUB_IA_JS + "</div>")
+            + fuentes_js + _PUB_IA_JS + "</div>")
 
 
 def vista_area(email: str, v: str = "area", msg: str = "",
@@ -3480,6 +3521,7 @@ def publicar_redaccion(partes: dict, email: str) -> str:
         if m:
             media.append(m)
     enlace = campo("enlace")
+    fuente = campo("fuente")[:80]
     p = {"id": pid,
          "ts": datetime.now().isoformat(timespec="seconds"),
          "usuario": email,
@@ -3489,12 +3531,24 @@ def publicar_redaccion(partes: dict, email: str) -> str:
          "texto": texto,
          "urgente": campo("urgente") == "1",
          "enlace": enlace if enlace.startswith("http") else "",
+         "fuente": fuente,
          "location": campo("location"),
          "media": media,
          "asignaciones": []}
     if evento:
         p["evento"] = evento
     _guardar_publicacion(p)
+    # catálogo orgánico de fuentes: la que escribió el colaborador
+    # queda guardada por medio y aparece en el datalist de todos
+    if fuente:
+        fcat = cfg.setdefault("redaccion", {}).setdefault(
+            "fuentes", {})
+        lst = fcat.setdefault(area.get("id"), [])
+        if fuente.lower() not in {x.lower() for x in lst} \
+                and len(lst) < 60:
+            lst.append(fuente)
+            CONFIG.write_text(
+                json.dumps(cfg, ensure_ascii=False, indent=1))
     # transcripción en segundo plano para audio/video subidos
     if any(m.get("tipo") in ("audio", "video") for m in media):
         threading.Thread(target=_transcribir_adjuntos,
