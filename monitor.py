@@ -340,8 +340,13 @@ def ratelimit_ok(ip: str, limite: int = 120, ventana: int = 60) -> bool:
                                .get("ratelimit_skip") or [])
     except Exception:
         pass
-    if ip in _RL_SKIP_IPS or ip in _rl_auto_ips():
+    if ip in _rl_auto_ips():
         return True
+    for e in _RL_SKIP_IPS:
+        # entrada exacta o prefijo (terminada en ":" = /64 de IPv6 —
+        # los ISPs rotan la parte final y la exención exacta muere)
+        if ip == e or (e.endswith(":") and ip.startswith(e)):
+            return True
     ahora = time.time()
     hits = [t for t in _RL_HITS.get(ip, []) if ahora - t < ventana]
     if len(hits) >= limite:
